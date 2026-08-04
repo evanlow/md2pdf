@@ -663,7 +663,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         continue;
       }
 
-      if (line.includes('|') && lines[i+1] && /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(lines[i+1])) {
+      if (line.includes('|') && lines[i+1] && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(lines[i+1])) {
         const headers = splitTableRow(line);
         const aligns = splitTableRow(lines[i+1]).map(c => {
           const left = c.startsWith(':'), right = c.endsWith(':');
@@ -900,13 +900,23 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
           let cur = [], x = 0;
           runs.forEach(r => {
             setStyle(r.bold, r.italic, r.code);
-            const spaceW = doc.getTextWidth(' ');
-            r.text.split(/\s+/).filter(w => w.length).forEach(word => {
-              const pieces = doc.getTextWidth(word) > width ? breakWord(word, width) : [word];
+            const tokens = r.text.split(/(\s+)/);
+            tokens.forEach(token => {
+              if (/^\s+$/.test(token)) {
+                const spaceW = doc.getTextWidth(token);
+                if (cur.length) {
+                  cur[cur.length - 1].spaceAfter = spaceW;
+                  x += spaceW;
+                }
+                return;
+              }
+              if (!token.length) return;
+              const pieces = doc.getTextWidth(token) > width ? breakWord(token, width) : [token];
               pieces.forEach(w => {
                 const ww = doc.getTextWidth(w);
+                const spaceW = cur.length && cur[cur.length - 1].spaceAfter != null ? cur[cur.length - 1].spaceAfter : 0;
                 const need = cur.length ? spaceW + ww : ww;
-                if (cur.length && x + need > width) { lines.push(cur); cur = []; x = 0; }
+                if (cur.length && x + ww > width) { lines.push(cur); cur = []; x = 0; }
                 cur.push({ text: w, bold: r.bold, italic: r.italic, code: r.code, link: r.link, w: ww, space: spaceW });
                 x += cur.length > 1 ? spaceW + ww : ww;
               });
