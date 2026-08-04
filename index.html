@@ -932,7 +932,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         function drawRow(cells, rowY, bold, fill) {
           const wrapped = cells.map((runs, ci) =>
             wrapRunsToLines(bold ? runs.map(r => ({ ...r, bold: true })) : runs,
-              colWidths[ci] - padX * 2));
+              Math.max(1, colWidths[ci] - padX * 2)));
           const maxLines = wrapped.reduce((m, l) => Math.max(m, l.length), 1);
           const rowH = maxLines * lh + padY * 2;
 
@@ -986,7 +986,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         // proportional column widths, bounded by the widest single word so that
         // words are not broken mid-token unless they exceed the available space
         const colWidths = (function () {
-          const inner = maxW - cols * padX * 2;
+          const inner = Math.max(1, maxW - cols * padX * 2);
           const nat = [], mins = [];
           for (let ci = 0; ci < cols; ci++) {
             let total = 0, minW = 0;
@@ -1015,7 +1015,12 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
           }
           return widths.map(w => w + padX * 2);
         })();
-        const colX = ci => margin + colWidths.slice(0, ci).reduce((a, b2) => a + b2, 0);
+        const colXs = (function () {
+          const xs = [margin];
+          for (let ci = 0; ci < cols; ci++) xs.push(xs[ci] + colWidths[ci]);
+          return xs;
+        })();
+        const colX = ci => colXs[ci];
 
         ensureSpace(lh + padY * 2);
         let rowY = drawRow(b.headers, y, true, true);
