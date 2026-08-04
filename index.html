@@ -714,7 +714,16 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     let y = margin;
 
     function ensureSpace(h) {
-      if (y + h > pageH - margin) { doc.addPage(); y = margin; }
+      if (y + h > pageH - margin) { doc.addPage(); y = margin; return true; }
+      return false;
+    }
+
+    // like ensureSpace, but operates on an explicit y position (e.g. the
+    // in-progress y1 used while wrapping lines inside drawRuns) instead of
+    // the outer `y`, and keeps the outer `y` in sync when a page break occurs
+    function ensureSpaceAt(yPos, h) {
+      if (yPos + h > pageH - margin) { doc.addPage(); y = margin; return margin; }
+      return yPos;
     }
 
     function setStyle(bold, italic, code) {
@@ -738,14 +747,14 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
           if (/^\s+$/.test(w)) { x += spaceW; return; }
           const ww = doc.getTextWidth(w);
           if (x + ww > x0 + width) { y1 += lineHeight; x = x0; }
-          ensureSpace(lineHeight);
-          if (y1 !== doc.internal.pageSize ? false : false) {}
+          y1 = ensureSpaceAt(y1, lineHeight);
           doc.text(w, x, y1);
           x += ww;
         });
       });
       doc.setTextColor(27, 27, 24);
-      return y1 + lineHeight;
+      y = y1 + lineHeight;
+      return y;
     }
 
     function measureRunsHeight(runs, width, fontSize, lineHeight) {
