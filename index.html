@@ -597,6 +597,20 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
   }
 
   // ---------- block parser: markdown source -> structured blocks ----------
+  function splitTableRow(line) {
+    let s = line.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (/[^\\]\|$|^\|$/.test(s)) s = s.replace(/\|$/, '');
+    const cells = [];
+    let cur = '';
+    for (let k = 0; k < s.length; k++) {
+      if (s[k] === '\\' && s[k+1] === '|') { cur += '|'; k++; continue; }
+      if (s[k] === '|') { cells.push(cur.trim()); cur = ''; continue; }
+      cur += s[k];
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
   function parseBlocks(src) {
     const lines = src.replace(/\r\n/g, '\n').split('\n');
     const blocks = [];
@@ -649,15 +663,28 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         continue;
       }
 
-      if (line.includes('|') && lines[i+1] && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i+1])) {
-        const headers = line.split('|').map(c => c.trim()).filter(c => c.length);
+      if (line.includes('|') && lines[i+1] && /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/.test(lines[i+1])) {
+        const headers = splitTableRow(line);
+        const aligns = splitTableRow(lines[i+1]).map(c => {
+          const left = c.startsWith(':'), right = c.endsWith(':');
+          if (left && right) return 'center';
+          if (right) return 'right';
+          return 'left';
+        });
         i += 2;
         const rows = [];
         while (i < lines.length && lines[i].includes('|')) {
-          rows.push(lines[i].split('|').map(c => c.trim()).filter(c => c.length));
+          const cells = splitTableRow(lines[i]);
+          while (cells.length < headers.length) cells.push('');
+          rows.push(cells.slice(0, headers.length));
           i++;
         }
-        blocks.push({ type: 'table', headers, rows });
+        blocks.push({
+          type: 'table',
+          headers: headers.map(c => tokenizeInline(c)),
+          rows: rows.map(r => r.map(c => tokenizeInline(c))),
+          aligns
+        });
         continue;
       }
 
@@ -696,8 +723,9 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
       else if (b.type === 'ul') html += '<ul>' + b.items.map(it => `<li>${runsToHtml(it)}</li>`).join('') + '</ul>\n';
       else if (b.type === 'ol') html += '<ol>' + b.items.map(it => `<li>${runsToHtml(it)}</li>`).join('') + '</ol>\n';
       else if (b.type === 'table') {
-        html += '<table><thead><tr>' + b.headers.map(c => `<th>${escapeHtml(c)}</th>`).join('') + '</tr></thead><tbody>';
-        b.rows.forEach(r => { html += '<tr>' + r.map(c => `<td>${escapeHtml(c)}</td>`).join('') + '</tr>'; });
+        const al = i => (b.aligns && b.aligns[i]) || 'left';
+        html += '<table><thead><tr>' + b.headers.map((c, ci) => `<th style="text-align:${al(ci)}">${runsToHtml(c)}</th>`).join('') + '</tr></thead><tbody>';
+        b.rows.forEach(r => { html += '<tr>' + r.map((c, ci) => `<td style="text-align:${al(ci)}">${runsToHtml(c)}</td>`).join('') + '</tr>'; });
         html += '</tbody></table>\n';
       }
     });
@@ -848,26 +876,96 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         y += 6;
       } else if (b.type === 'table') {
         const cols = b.headers.length;
+        if (!cols) return;
         const colW = maxW / cols;
-        const lh = 14;
-        ensureSpace(lh + 10);
-        doc.setFont('times', 'bold'); doc.setFontSize(10);
-        let rowY = y;
-        doc.setFillColor(228, 233, 246);
-        doc.rect(margin, rowY, maxW, lh + 6, 'F');
-        b.headers.forEach((c, ci) => doc.text(c, margin + ci * colW + 4, rowY + lh - 2));
-        rowY += lh + 6;
-        doc.setFont('times', 'normal');
-        b.rows.forEach(r => {
-          ensureSpace(lh + 6);
-          if (rowY < y) rowY = y;
-          r.forEach((c, ci) => doc.text(String(c), margin + ci * colW + 4, rowY + lh - 4));
+        const fs = 10, lh = 12, padX = 4, padY = 4;
+        const align = ci => (b.aligns && b.aligns[ci]) || 'left';
+
+        // splits a word that is wider than the available width
+        function breakWord(w, width) {
+          const parts = [];
+          let cur = '';
+          for (const ch of w) {
+            if (cur && doc.getTextWidth(cur + ch) > width) { parts.push(cur); cur = ch; }
+            else cur += ch;
+          }
+          if (cur) parts.push(cur);
+          return parts;
+        }
+
+        // wraps styled runs into an array of lines, each an array of words
+        function wrapRunsToLines(runs, width) {
+          doc.setFontSize(fs);
+          const lines = [];
+          let cur = [], x = 0;
+          runs.forEach(r => {
+            setStyle(r.bold, r.italic, r.code);
+            const spaceW = doc.getTextWidth(' ');
+            r.text.split(/\s+/).filter(w => w.length).forEach(word => {
+              const pieces = doc.getTextWidth(word) > width ? breakWord(word, width) : [word];
+              pieces.forEach(w => {
+                const ww = doc.getTextWidth(w);
+                const need = cur.length ? spaceW + ww : ww;
+                if (cur.length && x + need > width) { lines.push(cur); cur = []; x = 0; }
+                cur.push({ text: w, bold: r.bold, italic: r.italic, code: r.code, link: r.link, w: ww, space: spaceW });
+                x += cur.length > 1 ? spaceW + ww : ww;
+              });
+            });
+          });
+          if (cur.length) lines.push(cur);
+          return lines.length ? lines : [[]];
+        }
+
+        function lineWidth(line) {
+          return line.reduce((acc, w, i) => acc + w.w + (i ? w.space : 0), 0);
+        }
+
+        function drawRow(cells, rowY, bold, fill) {
+          const width = colW - padX * 2;
+          const wrapped = cells.map(runs =>
+            wrapRunsToLines(bold ? runs.map(r => ({ ...r, bold: true })) : runs, width));
+          const maxLines = wrapped.reduce((m, l) => Math.max(m, l.length), 1);
+          const rowH = maxLines * lh + padY * 2;
+
+          if (rowY + rowH > pageH - margin) { doc.addPage(); rowY = margin; }
+
+          if (fill) { doc.setFillColor(228, 233, 246); doc.rect(margin, rowY, maxW, rowH, 'F'); }
+
+          wrapped.forEach((lines, ci) => {
+            const cellX = margin + ci * colW;
+            lines.forEach((line, li) => {
+              const ty = rowY + padY + (li + 1) * lh - 3;
+              let x = cellX + padX;
+              const lw = lineWidth(line);
+              if (align(ci) === 'right') x = cellX + colW - padX - lw;
+              else if (align(ci) === 'center') x = cellX + (colW - lw) / 2;
+              line.forEach((w, wi) => {
+                setStyle(w.bold || bold, w.italic, w.code);
+                doc.setFontSize(fs);
+                if (w.link) doc.setTextColor(47, 75, 153); else doc.setTextColor(27, 27, 24);
+                if (wi) x += w.space;
+                doc.text(w.text, x, ty);
+                x += w.w;
+              });
+            });
+          });
+          doc.setTextColor(27, 27, 24);
           doc.setDrawColor(216, 212, 198);
-          doc.rect(margin, rowY, maxW, lh + 4);
-          rowY += lh + 4;
-          y = rowY;
+          doc.rect(margin, rowY, maxW, rowH);
+          for (let ci = 1; ci < cols; ci++) {
+            doc.line(margin + ci * colW, rowY, margin + ci * colW, rowY + rowH);
+          }
+          return rowY + rowH;
+        }
+
+        ensureSpace(lh + padY * 2);
+        let rowY = drawRow(b.headers, y, true, true);
+        b.rows.forEach(r => {
+          const cells = r.slice();
+          while (cells.length < cols) cells.push([]);
+          rowY = drawRow(cells, rowY, false, false);
         });
-        y += 10;
+        y = rowY + 10;
       }
     });
 
