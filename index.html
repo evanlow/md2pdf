@@ -877,7 +877,6 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
       } else if (b.type === 'table') {
         const cols = b.headers.length;
         if (!cols) return;
-        const colW = maxW / cols;
         const fs = 10, lh = 12, padX = 4, padY = 4;
         const align = ci => (b.aligns && b.aligns[ci]) || 'left';
 
@@ -931,9 +930,9 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
         }
 
         function drawRow(cells, rowY, bold, fill) {
-          const width = colW - padX * 2;
-          const wrapped = cells.map(runs =>
-            wrapRunsToLines(bold ? runs.map(r => ({ ...r, bold: true })) : runs, width));
+          const wrapped = cells.map((runs, ci) =>
+            wrapRunsToLines(bold ? runs.map(r => ({ ...r, bold: true })) : runs,
+              Math.max(1, colWidths[ci] - padX * 2)));
           const maxLines = wrapped.reduce((m, l) => Math.max(m, l.length), 1);
           const rowH = maxLines * lh + padY * 2;
 
@@ -942,7 +941,8 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
           if (fill) { doc.setFillColor(228, 233, 246); doc.rect(margin, rowY, maxW, rowH, 'F'); }
 
           wrapped.forEach((lines, ci) => {
-            const cellX = margin + ci * colW;
+            const cellX = colX(ci);
+            const colW = colWidths[ci];
             lines.forEach((line, li) => {
               const ty = rowY + padY + (li + 1) * lh - 3;
               let x = cellX + padX;
@@ -963,10 +963,64 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
           doc.setDrawColor(216, 212, 198);
           doc.rect(margin, rowY, maxW, rowH);
           for (let ci = 1; ci < cols; ci++) {
-            doc.line(margin + ci * colW, rowY, margin + ci * colW, rowY + rowH);
+            doc.line(colX(ci), rowY, colX(ci), rowY + rowH);
           }
           return rowY + rowH;
         }
+
+        function measureCell(runs) {
+          doc.setFontSize(fs);
+          let total = 0, maxWord = 0;
+          runs.forEach(r => {
+            setStyle(r.bold, r.italic, r.code);
+            r.text.split(/(\s+)/).forEach(tok => {
+              if (!tok.length) return;
+              const w = doc.getTextWidth(tok);
+              total += w;
+              if (!/^\s+$/.test(tok)) maxWord = Math.max(maxWord, w);
+            });
+          });
+          return { total, maxWord };
+        }
+
+        // proportional column widths, bounded by the widest single word so that
+        // words are not broken mid-token unless they exceed the available space
+        const colWidths = (function () {
+          const inner = Math.max(1, maxW - cols * padX * 2);
+          const nat = [], mins = [];
+          for (let ci = 0; ci < cols; ci++) {
+            let total = 0, minW = 0;
+            const cells = [b.headers[ci] || []].concat(b.rows.map(r => r[ci] || []));
+            cells.forEach(c => {
+              const m = measureCell(c);
+              total = Math.max(total, m.total);
+              minW = Math.max(minW, m.maxWord);
+            });
+            nat.push(Math.max(total, 1));
+            mins.push(Math.min(minW, inner / 2));
+          }
+          const natSum = nat.reduce((a, b2) => a + b2, 0);
+          let widths = nat.map(n => (n / natSum) * inner);
+          // raise columns below their minimum, taking space from the others
+          for (let pass = 0; pass < cols; pass++) {
+            let deficit = 0, freeSum = 0;
+            widths.forEach((w, ci) => {
+              if (w < mins[ci]) deficit += mins[ci] - w;
+              else freeSum += w - mins[ci];
+            });
+            if (deficit <= 0 || freeSum <= 0) break;
+            const ratio = Math.min(1, deficit / freeSum);
+            widths = widths.map((w, ci) =>
+              w < mins[ci] ? mins[ci] : w - (w - mins[ci]) * ratio);
+          }
+          return widths.map(w => w + padX * 2);
+        })();
+        const colXs = (function () {
+          const xs = [margin];
+          for (let ci = 0; ci < cols; ci++) xs.push(xs[ci] + colWidths[ci]);
+          return xs;
+        })();
+        const colX = ci => colXs[ci];
 
         ensureSpace(lh + padY * 2);
         let rowY = drawRow(b.headers, y, true, true);
